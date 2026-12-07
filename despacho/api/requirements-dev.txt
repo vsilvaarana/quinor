@@ -9,3 +9,4 @@ pytest-asyncio==0.25.0             # Los endpoints de FastAPI son async.
 pytest-cov==6.0.0                  # Cobertura exigida por el RNF-05.
 respx==0.22.0                      # Simula el ERP en pruebas sin levantar erp-mock.
 ruff==0.8.4                        # Formato y linting.
+pypdf==5.1.0                       # HU-15: las pruebas leen el texto del PDF generado.

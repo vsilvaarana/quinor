@@ -4,7 +4,9 @@ Cubre la parte de HU-01 a HU-07 y HU-15 que vive fuera de la API: entrar con
 correo y clave, registrar las pesadas al cerrar cada carga, consultar las ordenes
 del ERP, ver las discrepancias detectadas, el estado de las camaras, los clips y
 el conteo de sacos, ajustar las tolerancias por producto, administrar usuarios y
-roles, y emitir o revocar tokens. El criterio 1 de HU-04 pide la pantalla de configuracion, y el
+roles, emitir o revocar tokens, y generar el reporte de discrepancias en PDF y
+Excel (HU-15 del Excel de seguimiento, HU-14 del documento, desde el
+04/12/2026). El criterio 1 de HU-04 pide la pantalla de configuracion, y el
 criterio 4 de HU-15 pide que la revocacion se pueda hacer desde aqui.
 
 No guarda la clave en ningun sitio: la cambia por un token al entrar y trabaja
@@ -2314,6 +2316,330 @@ def panel_de_usuarios() -> None:
                         {"activo": True}, f"{usuario['nombre']} quedó reactivado.")
 
 
+# ----------------------------------------------------------------- reportes
+# HU-15 de la hoja Backlog del Excel (HU-14 del documento funcional). Sigue el
+# prototipo de Figma "QUINOR - HU-15 Reportes PDF y Excel" del 04/12/2026.
+ATAJOS_DE_PERIODO = ("Última semana", "Últimas 4 semanas", "Este mes",
+                     "Mes anterior", "Personalizado")
+PERSONALIZADO = "Personalizado"
+# "" y no None para "todos": con None el selector ofrece una x para borrarlo.
+TURNOS_DEL_REPORTE = {"": "Todos los turnos",
+                      "manana": "Mañana (06:00 a 14:00)",
+                      "tarde": "Tarde (14:00 a 22:00)",
+                      "noche": "Noche (22:00 a 06:00)"}
+NOMBRE_DE_LA_SEVERIDAD = {"alta": "Alta", "media": "Media", "baja": "Baja",
+                          "sin_severidad": "Sin severidad", "total": "Total"}
+COLOR_DE_LA_SEVERIDAD = {"Alta": "#9B2C14", "Media": "#A8741A", "Baja": "#2F5487",
+                         "Sin severidad": "#BDB7A8"}
+DIAS_DE_LA_SEMANA = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+         "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+# El mismo techo que la API (`reportes.DIAS_MAXIMOS`). Se repite aqui para
+# avisar antes de pedir, no para decidir: si cambia alla y no aqui, la API sigue
+# siendo la que rechaza.
+DIAS_MAXIMOS_DEL_REPORTE = 366
+
+
+def _fechas_del_atajo(atajo: str | None, hoy: dt.date) -> tuple[dt.date, dt.date] | None:
+    """Desde y hasta de cada atajo; None para Personalizado.
+
+    "Última semana" es la ultima semana completa, de lunes a domingo, igual que
+    el periodo por defecto de la API: una semana a medias compararia cinco dias
+    con siete.
+    """
+    lunes = hoy - dt.timedelta(days=hoy.weekday() + 7)
+    if atajo in (None, "Última semana"):
+        return lunes, lunes + dt.timedelta(days=6)
+    if atajo == "Últimas 4 semanas":
+        return lunes - dt.timedelta(days=21), lunes + dt.timedelta(days=6)
+    if atajo == "Este mes":
+        return hoy.replace(day=1), hoy
+    if atajo == "Mes anterior":
+        fin = hoy.replace(day=1) - dt.timedelta(days=1)
+        return fin.replace(day=1), fin
+    return None
+
+
+def _kg(valor) -> str:
+    """'1240.50' -> '1 240,5 kg'. Espacio de miles, como el PDF."""
+    texto = f"{float(valor):,.2f}".rstrip("0").rstrip(".")
+    return texto.replace(",", " ").replace(".", ",") + " kg"
+
+
+def _descripcion_del_periodo(desde: dt.date, hasta: dt.date) -> str:
+    dias = (hasta - desde).days + 1
+    largo = "1 día" if dias == 1 else f"{dias} días"
+    if dias == 7 and desde.weekday() == 0:
+        texto = (f"Semana del lunes {desde.day} al domingo {hasta.day} de "
+                 f"{MESES[hasta.month - 1]} de {hasta.year}")
+    else:
+        texto = f"Del {desde:%d/%m/%Y} al {hasta:%d/%m/%Y}"
+    return f"**{texto} ({largo}).**"
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _archivo_del_reporte(token: str, formato: str, desde: dt.date, hasta: dt.date,
+                         turno: str | None) -> bytes | None:
+    """El PDF o el Excel, guardado un minuto.
+
+    `st.download_button` necesita el archivo antes del clic. Sin cache, cada
+    pasada de la pantalla (cambiar el turno, pulsar Actualizar) volveria a
+    generar los dos archivos. El token va en la clave para que una sesion no
+    descargue el archivo de otra. None si la API no lo entrego.
+    """
+    parametros = {"desde": desde.isoformat(), "hasta": hasta.isoformat()}
+    if turno:
+        parametros["turno"] = turno
+    respuesta = httpx.get(f"{API_URL}/reportes/discrepancias.{formato}",
+                          params=parametros, timeout=TIEMPO_LIMITE * 2,
+                          headers={"X-API-Key": token})
+    return respuesta.content if respuesta.status_code == 200 else None
+
+
+def panel_de_reportes() -> None:
+    """Reporte de discrepancias. HU-15 del Excel (HU-14 del documento funcional).
+
+      1. El reporte se genera en PDF y Excel desde el dashboard.
+      2. Incluye tabla resumen y grafico de eventos por dia.
+      3. Se puede elegir cualquier rango de fechas.
+
+    La vista previa sale de `GET /reportes/discrepancias`, que calcula lo mismo
+    que llevan los archivos y con las mismas consultas: lo que se ve es lo que
+    se descarga. La ven todos los roles; el gerente de operaciones entra con el
+    rol Consulta (documento funcional, apartado 4).
+    """
+    cabecera = st.columns([3, 2], vertical_alignment="bottom")
+    with cabecera[0]:
+        st.markdown(
+            '<div class="q-titulo">Reporte de discrepancias</div>'
+            '<div class="q-tenue" style="margin-bottom: 6px">Totales por severidad, '
+            'turno y estado para medir la tendencia de pérdidas y falsos '
+            'positivos.</div>', unsafe_allow_html=True)
+    # Las descargas van arriba, como en el prototipo, pero se dibujan al final:
+    # dependen del periodo que se elige debajo.
+    zona_de_descargas = cabecera[1].container()
+
+    with _tarjeta("periodo_del_reporte"):
+        atajo = st.pills("Periodo", ATAJOS_DE_PERIODO, default="Última semana",
+                         key="reporte_atajo")
+        hoy = dt.date.today()
+        fechas = _fechas_del_atajo(atajo, hoy)
+        campos = st.columns([1, 1, 1.3])
+        if fechas is None:
+            sugerido = _fechas_del_atajo(None, hoy)
+            desde = campos[0].date_input("Desde", value=sugerido[0], format="DD/MM/YYYY",
+                                         key="reporte_desde")
+            hasta = campos[1].date_input("Hasta", value=sugerido[1], format="DD/MM/YYYY",
+                                         key="reporte_hasta")
+        else:
+            # Con un atajo las fechas se ven pero no se editan: si se pudieran
+            # tocar, el atajo marcado dejaria de decir la verdad. Para elegir
+            # otras esta Personalizado. Clave por atajo para que Streamlit no
+            # recuerde las fechas de otro.
+            desde = campos[0].date_input("Desde", value=fechas[0], format="DD/MM/YYYY",
+                                         disabled=True, key=f"reporte_desde_{atajo}")
+            hasta = campos[1].date_input("Hasta", value=fechas[1], format="DD/MM/YYYY",
+                                         disabled=True, key=f"reporte_hasta_{atajo}")
+        turno = campos[2].selectbox("Turno", list(TURNOS_DEL_REPORTE),
+                                    format_func=TURNOS_DEL_REPORTE.get,
+                                    # Si alguien lo vacia con la x, vacio es
+                                    # "todos", y se lee en espanol.
+                                    placeholder="Todos los turnos",
+                                    key="reporte_turno") or None
+
+        error = None
+        if desde > hasta:
+            error = (f"La fecha Desde ({desde:%d/%m/%Y}) es posterior a Hasta "
+                     f"({hasta:%d/%m/%Y}). Corrija el periodo; las descargas quedan "
+                     "desactivadas mientras tanto.")
+        elif (hasta - desde).days + 1 > DIAS_MAXIMOS_DEL_REPORTE:
+            error = (f"El periodo tiene {(hasta - desde).days + 1} días; el máximo es "
+                     f"{DIAS_MAXIMOS_DEL_REPORTE}. Genere un reporte por año.")
+        if error:
+            st.error(error)
+        else:
+            st.markdown(
+                f'{_descripcion_del_periodo(desde, hasta)} Incluye eventos en cualquier '
+                f'estado. El rango puede ser de 1 a {DIAS_MAXIMOS_DEL_REPORTE} días.',
+                help="Cada evento cuenta en el día y el turno en que se creó, igual "
+                     "que en la bandeja de Eventos.")
+
+    if error:
+        _descargas_del_reporte(zona_de_descargas, None)
+        return
+
+    parametros = {"desde": desde.isoformat(), "hasta": hasta.isoformat()}
+    if turno:
+        parametros["turno"] = turno
+    with st.spinner("Preparando el reporte..."):
+        respuesta = pedir("GET", "/reportes/discrepancias", params=parametros)
+    if respuesta.status_code != 200:
+        st.error(detalle_del_error(respuesta))
+        _descargas_del_reporte(zona_de_descargas, None)
+        return
+    reporte = respuesta.json()
+    _descargas_del_reporte(zona_de_descargas, (desde, hasta, turno))
+
+    if not reporte["cifras"]["eventos"]:
+        st.info(f"No hubo discrepancias entre el {desde:%d/%m/%Y} y el "
+                f"{hasta:%d/%m/%Y}. Puede descargar igual el PDF y el Excel: saldrán "
+                "con totales en cero.")
+
+    _cifras_del_reporte(reporte)
+    _grafico_del_reporte(reporte)
+    _tablas_del_reporte(reporte)
+    st.caption("El PDF y el Excel llevan esta misma tabla resumen y el gráfico. El "
+               f"Excel añade la hoja Detalle con los {reporte['cifras']['eventos']} "
+               "eventos del periodo.")
+
+
+def _descargas_del_reporte(zona, periodo: tuple | None) -> None:
+    """Los dos botones de descarga. Desactivados si el periodo no vale.
+
+    Se generan con el mismo periodo que la vista previa y llevan su nombre de
+    archivo, para que dos descargas de semanas distintas no se pisen en la
+    carpeta del gerente.
+    """
+    columnas = zona.columns(2)
+    if periodo is None:
+        columnas[0].button("Descargar Excel", disabled=True, use_container_width=True)
+        columnas[1].button("Descargar PDF", type="primary", disabled=True,
+                           use_container_width=True)
+        return
+    desde, hasta, turno = periodo
+    sufijo = f"_{turno}" if turno else ""
+    base = f"reporte_discrepancias_{desde.isoformat()}_{hasta.isoformat()}{sufijo}"
+    token = st.session_state.get("token", "")
+    for columna, formato, etiqueta, tipo, mime in (
+            (columnas[0], "xlsx", "Descargar Excel", "secondary",
+             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            (columnas[1], "pdf", "Descargar PDF", "primary", "application/pdf")):
+        try:
+            contenido = _archivo_del_reporte(token, formato, desde, hasta, turno)
+        except httpx.HTTPError:
+            contenido = None
+        if contenido is None:
+            # Convencion 10: si un archivo no se pudo generar, la vista previa
+            # sigue en pie y el boton dice por que no esta.
+            columna.button(etiqueta, type=tipo, disabled=True, use_container_width=True,
+                           help="No se pudo generar el archivo. Pulse Actualizar "
+                                "datos para intentarlo de nuevo.")
+            continue
+        columna.download_button(etiqueta, data=contenido, file_name=f"{base}.{formato}",
+                                mime=mime, type=tipo, use_container_width=True,
+                                key=f"descargar_{formato}")
+
+
+AYUDA_DE_LA_CIFRA = {
+    "Falsos positivos": "Falsos positivos entre los eventos clasificados (confirmados "
+                        "más falsos positivos). Meta del piloto: menos de 20 %.",
+    "Pérdida confirmada": "Suma de los faltantes de peso de los eventos confirmados. "
+                          "Un sobrepeso no resta.",
+}
+
+
+def _cifras_del_reporte(reporte: dict) -> None:
+    c = reporte["cifras"]
+    tasa = c["tasa_falsos_positivos"]
+    variacion = c["variacion"]
+    tarjetas = st.columns(4)
+    datos = (
+        ("Eventos", str(c["eventos"]),
+         f"{'+' if variacion > 0 else ''}{variacion} frente al periodo anterior"),
+        ("Pérdida confirmada", _kg(c["perdida_confirmada_kg"]),
+         f"{c['confirmados']} eventos confirmados"),
+        # Sin clasificados la tasa no es 0 %: nadie ha revisado nada todavia.
+        ("Falsos positivos", "Sin datos" if tasa is None else f"{tasa * 100:.0f} %",
+         f"{c['falsos_positivos']} de {c['clasificados']} clasificados"),
+        ("Pendientes de revisión", str(c["pendientes"]), "Sin abrir por un supervisor"),
+    )
+    for columna, (etiqueta, valor, nota) in zip(tarjetas, datos, strict=True):
+        with columna, _tarjeta(f"cifra_{etiqueta}"):
+            st.metric(etiqueta, valor, help=AYUDA_DE_LA_CIFRA.get(etiqueta))
+            st.caption(nota)
+
+
+def _grafico_del_reporte(reporte: dict) -> None:
+    """Barras apiladas por severidad, una por dia. Criterio 2.
+
+    Altair, que viene con Streamlit, y no `st.bar_chart`: hace falta fijar el
+    color de cada severidad (el mismo de las etiquetas de la bandeja) y el orden
+    del apilado, Baja abajo y Alta arriba.
+    """
+    import altair as alt
+
+    dias = reporte["por_dia"]
+    series = ["alta", "media", "baja"] + (
+        ["sin_severidad"] if any(d["sin_severidad"] for d in dias) else [])
+    largo = len(dias) > 31
+    filas = []
+    for d in dias:
+        fecha = dt.date.fromisoformat(d["fecha"])
+        etiqueta = f"{DIAS_DE_LA_SEMANA[fecha.weekday()]} {fecha.day:02d}"
+        for orden, s in enumerate(reversed(series)):
+            filas.append({"fecha": d["fecha"], "dia": etiqueta,
+                          "severidad": NOMBRE_DE_LA_SEVERIDAD[s], "eventos": d[s],
+                          "orden": orden, "total": d["total"]})
+    marco = pd.DataFrame(filas)
+    nombres = [NOMBRE_DE_LA_SEVERIDAD[s] for s in series]
+    eje_x = (alt.X("fecha:T", title=None, axis=alt.Axis(format="%d/%m"))
+             if largo else
+             alt.X("dia:N", title=None, sort=[f["dia"] for f in filas[::len(series)]],
+                   axis=alt.Axis(labelAngle=0)))
+    barras = alt.Chart(marco).mark_bar(size=None if largo else 44).encode(
+        x=eje_x,
+        y=alt.Y("sum(eventos):Q", title=None, axis=alt.Axis(tickMinStep=1)),
+        color=alt.Color("severidad:N", title=None,
+                        scale=alt.Scale(domain=nombres,
+                                        range=[COLOR_DE_LA_SEVERIDAD[n] for n in nombres]),
+                        legend=alt.Legend(orient="top", direction="horizontal",
+                                          labelFontSize=12, symbolType="square")),
+        order=alt.Order("orden:Q", sort="ascending"),
+        tooltip=[alt.Tooltip("dia:N", title="Día"),
+                 alt.Tooltip("severidad:N", title="Severidad"),
+                 alt.Tooltip("eventos:Q", title="Eventos")])
+    capas = barras
+    if not largo:
+        totales = marco.drop_duplicates("fecha")
+        capas = barras + alt.Chart(totales).mark_text(
+            dy=-8, fontWeight=600, color="#1E2A23").encode(
+            x=eje_x, y=alt.Y("total:Q"), text="total:Q")
+    with _tarjeta("grafico_del_reporte"):
+        st.markdown("**Eventos por día y severidad**")
+        # Fondo blanco y sin marco: el tema de Streamlit pone el gris de su
+        # fondo secundario, y la tarjeta ya hace de marco.
+        st.altair_chart(capas.properties(height=260, background="#FFFFFF")
+                        .configure_view(strokeWidth=0)
+                        .configure_axis(gridColor="#E4DFD2", domainColor="#D9D4C7",
+                                        labelColor="#5F6B64"),
+                        use_container_width=True)
+
+
+def _tablas_del_reporte(reporte: dict) -> None:
+    with _tarjeta("tabla_por_severidad"):
+        st.markdown("**Resumen por severidad y estado**")
+        _tabla(pd.DataFrame([{
+            "Severidad": NOMBRE_DE_LA_SEVERIDAD[f["severidad"]],
+            "Confirmado": f["confirmado"], "Falso positivo": f["falso_positivo"],
+            "En revisión": f["en_revision"], "Pendiente": f["pendiente"],
+            "Total": f["total"]} for f in reporte["por_severidad"]]),
+            hide_index=True, use_container_width=True)
+        st.caption("Pendiente agrupa pendiente, pendiente de análisis y sin clip: los "
+                   "casos que ningún supervisor ha tomado.")
+    c = reporte["cifras"]
+    filas = [{"Turno": f"{t['nombre']} ({t['horario']})", "Eventos": t["eventos"],
+              "Confirmados": t["confirmados"], "Falsos positivos": t["falsos_positivos"],
+              "Pérdida confirmada": _kg(t["perdida_confirmada_kg"])}
+             for t in reporte["por_turno"]]
+    filas.append({"Turno": "Total", "Eventos": c["eventos"],
+                  "Confirmados": c["confirmados"],
+                  "Falsos positivos": c["falsos_positivos"],
+                  "Pérdida confirmada": _kg(c["perdida_confirmada_kg"])})
+    with _tarjeta("tabla_por_turno"):
+        st.markdown("**Resumen por turno**")
+        _tabla(pd.DataFrame(filas), hide_index=True, use_container_width=True)
+
+
 # ------------------------------------------------------------------ programa
 if "token" not in st.session_state:
     pantalla_de_ingreso()
@@ -2473,6 +2799,11 @@ MENU = {
         st.Page(_pantalla(panel_de_video), title="Cámaras", url_path="camaras"),
         st.Page(_pantalla(panel_de_salud), title="Estado del sistema",
                 url_path="estado"),
+    ],
+    # HU-15. Grupo propio y no dentro de Operación: el reporte mira semanas
+    # hacia atrás, no lo que pasa en la rampa ahora.
+    "Análisis": [
+        st.Page(_pantalla(panel_de_reportes), title="Reportes", url_path="reportes"),
     ],
     "Administración": [
         st.Page(_pantalla(panel_de_tolerancias, es_admin), title="Tolerancias",

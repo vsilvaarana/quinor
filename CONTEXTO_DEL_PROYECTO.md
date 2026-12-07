@@ -5,7 +5,13 @@
 > que, y lo que falta. Esta escrito para que una sesion que empieza de cero
 > pueda continuar sin repetir trabajo ni contradecir lo ya construido.
 >
-> Ultima actualizacion: **15/11/2026**: **mejora de UX del dashboard**, siete
+> Ultima actualizacion: **04/12/2026**: **HU-15 del Excel (reporte de discrepancias
+> en PDF y Excel) DONE**, primera historia de la hoja Backlog, fuera del MVP.
+> Prototipo en Figma, API `GET /reportes/discrepancias` (+ `.pdf` y `.xlsx`) y
+> pantalla Analisis > Reportes. Resumen en la seccion 13, "Reporte de
+> discrepancias"; detalle en `despacho/api/README.md`.
+>
+> Antes, el **15/11/2026**: **mejora de UX del dashboard**, siete
 > fases cerradas salvo la prueba con un supervisor. El dashboard ya no tiene
 > pestanas (menu lateral), el evento tiene pagina propia, la pesada va por pasos
 > y hay un **endpoint nuevo, `POST /pesadas/lectura-previa`**. Resumen en la
@@ -107,7 +113,7 @@ Sprint 4 (HU-12 depende de HU-09, que es del Sprint 4), y se corrigio la columna
 
 | HU | Sprint | Categoria | Pts | Motivo |
 |---|---|---|---|---|
-| HU-15 Reportes PDF y Excel (antes HU-14) | 5 | Reportes | 3 | Mide tendencias de semanas, no valida el MVP |
+| HU-15 Reportes PDF y Excel (antes HU-14) | 5 | Reportes | 3 | **DONE el 04/12/2026** (fuera del MVP) |
 | HU-16 Auditoria consultable | 4 | Seguridad | 2 | Criterios 1 y 3 ya los cumple el motor; falta solo mostrarla |
 | HU-17 Cola de tareas (Celery) | 1 | Plataforma | 3 | El bucle del grabador hace de worker; su criterio 2 depende de HU-18 |
 | HU-18 Panel de salud | 5 | Plataforma | 3 | Depende de HU-17; `GET /salud` ya registra los fallos |
@@ -228,7 +234,8 @@ de reintento en el bucle, para lo que fallo.
 | Modelo VLM | httpx contra Anthropic u OpenAI | HU-09, adaptador por proveedor |
 | Correo | aiosmtplib | HU-10, apartado 6.4 |
 | Almacen | Amazon S3, bucket de AWS Lightsail | Clips y fotogramas, 12 meses. Se habla con el cliente `minio` de Python, que es un cliente S3 generico. El grabador sube, la API **solo firma** enlaces (HU-12). MinIO local queda como opcion (perfil `minio-local`) |
-| Dashboard | Streamlit + pandas | HU-04, HU-14, bandeja (HU-11), detalle con video (HU-12) y clasificacion (HU-13) |
+| Dashboard | Streamlit + pandas + altair | HU-04, HU-14, bandeja (HU-11), detalle con video (HU-12), clasificacion (HU-13) y reportes (HU-15 del Excel) |
+| Reportes | reportlab 4.2 (PDF), openpyxl 3.1 (Excel con grafico nativo) | HU-15 del Excel. Sin navegador ni fuentes del sistema en el contenedor |
 | Seguridad | passlib[bcrypt], tokens opacos | HU-14 |
 | Observabilidad | structlog (JSON) | Los cinco servicios |
 | Pruebas | pytest, pytest-cov, aiosmtpd, moto | Umbral 90 %, real 100 % |
@@ -520,6 +527,10 @@ pruebas y 100 %** (607 que ya habia mas 13 de `POST /pesadas/lectura-previa`),
 con MariaDB 10.11 local. El dashboard no entra en esa cifra: `pytest.ini` mide
 `app/`, y `dashboard/app.py` se comprueba aparte (seccion 13).
 
+El **04/12/2026**, con el reporte de discrepancias (HU-15 del Excel), la suite
+de `api` paso a **671 pruebas y 100 %** (51 nuevas en `tests/test_reportes.py`),
+con MariaDB 10.11.14 y Python 3.13.
+
 ```bash
 # En cada servicio
 TEST_DATABASE_URL=mysql+pymysql://usuario:clave@127.0.0.1:3306/quinor_test pytest
@@ -610,6 +621,15 @@ hay que cambiarla en el hosting.
 ---
 
 ## 12. Lo que falta, con lo que hay que saber de cada cosa
+
+**Reporte de discrepancias (HU-15 del Excel, 04/12/2026): cuatro decisiones que
+QUINOR debe confirmar.** Los turnos (06-14, 14-22, 22-06; el documento no los
+define), la tasa de falsos positivos sobre los clasificados y no sobre todos los
+eventos, la perdida solo con faltantes confirmados, y que la columna Pendiente
+agrupe pendiente, pendiente de analisis y sin clip. Las cuatro estan en
+`despacho/api/app/reportes.py` y se cambian ahi. Tampoco se probo con datos de
+planta: la evidencia es contra la API y una MariaDB reales con una semana
+sembrada.
 
 **Mejora de UX del dashboard (15/11/2026).** Falta verla contra el entorno real,
 probarla con un supervisor y decidir donde se muestran las lecturas previas de
@@ -809,6 +829,34 @@ sesion nueva necesita saber; el detalle, funcion por funcion, esta en
 - **AKS:** el codigo va dentro de la imagen. Hay que reconstruir y publicar la
   imagen de `api` (la usa tambien el dashboard) para ver los cambios alli.
 - **No se hizo commit** de nada de esto.
+
+### Reporte de discrepancias (04/12/2026)
+
+HU-15 de la hoja Backlog del Excel; en el codigo y los README es la **HU-14**
+(numeracion del documento funcional, apartado 2). Primera historia entregada
+despues del MVP.
+
+- **Prototipo primero.** Se diseno en Figma ("QUINOR - HU-15 Reportes PDF y
+  Excel": pantalla, PDF A4, estructura del Excel y estados) con el look & feel
+  del 15/11/2026, y se construyo siguiendolo.
+- **API:** `GET /reportes/discrepancias` (vista previa en JSON),
+  `GET /reportes/discrepancias.pdf` y `.xlsx`. Parametros `desde`, `hasta` y
+  `turno`; sin fechas, la ultima semana completa de lunes a domingo. Solo pide
+  autenticacion: el gerente entra con el rol Consulta.
+- **Tres consultas por reporte** sea cual sea el periodo (convencion 9), con su
+  prueba que cuenta sentencias. Agrupar se hace en Python.
+- **Codigo:** `app/reportes.py` (periodo, turnos, agregados), `app/reportes_archivos.py`
+  (PDF con reportlab, Excel con openpyxl y grafico nativo), `panel_de_reportes`
+  en `dashboard/app.py` (menu nuevo **Analisis**, grafico con altair).
+- **Dependencias nuevas:** `reportlab==4.2.5` y `openpyxl==3.1.5` en
+  `requirements.txt`; `pypdf==5.1.0` en `requirements-dev.txt` (las pruebas leen
+  el texto del PDF). **Hay que reconstruir la imagen de `api`** (la usa tambien el
+  dashboard) para que el contenedor las tenga.
+- **Pruebas:** `tests/test_reportes.py`, 51 pruebas. Evidencia de punta a punta en
+  `docs/hu15_*.png`, sacada con `docs/hu15/capturar_hu15.py`: API con uvicorn,
+  MariaDB real con una semana sembrada (`docs/hu15/sembrar_semana_demo.py`),
+  dashboard real y descarga del PDF y el Excel pulsando los botones.
+- **Manual:** seccion 9 de `docs/MANUAL_DE_USUARIO.md`.
 
 ### El entorno de desarrollo (continuacion)
 

@@ -17,6 +17,8 @@ Estado del Sprint 1:
            el recorte del clip vive en quinor/despacho/grabador
     HU-11  Bandeja de eventos con filtros (Sprint 2)       IMPLEMENTADA
     HU-12  Detalle del evento con clip y fotogramas        IMPLEMENTADA
+    HU-14  Reporte de discrepancias en PDF y Excel         IMPLEMENTADA
+           (en el Excel de seguimiento es la HU-15)
     HU-17  Cola de tareas                                  Fuera del MVP
 
 La aplicacion se construye con create_app, que recibe su configuracion por
@@ -33,7 +35,7 @@ from collections.abc import Iterator
 from decimal import ROUND_HALF_UP, Decimal
 
 import structlog
-from fastapi import Depends, FastAPI, HTTPException, Query, Security, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, Security, status
 from fastapi.security.api_key import APIKeyHeader
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -46,6 +48,8 @@ from app import detalle as servicio_detalle
 from app import eventos as servicio_eventos
 from app import ordenes as servicio_ordenes
 from app import pesadas as servicio_pesadas
+from app import reportes as servicio_reportes
+from app import reportes_archivos
 from app import salud as servicio_salud
 from app import seguridad
 from app import usuarios as servicio_usuarios
@@ -62,11 +66,13 @@ from app.schemas import (AbrirCarga, AnalisisLeido, AvisoDelEvento,
                          Credenciales, CrearUsuario,
                          DetalleDeEvento, EditarTolerancia, EnlaceLeido,
                          EventoClasificado, EventoLeido, FilaDeBandeja,
-                         FiltrosAplicados,
+                         CifrasDelReporte, FiltrosAplicados, FilaPorDia,
+                         FilaPorSeveridad, FilaPorTurno,
                          FotogramaLeido, LecturaPrevia,
                          NotificacionLeida, OrdenLeida, PedirLecturaPrevia,
                          PersonaEnZonaLeida, PersonasLeidas, PesosLeidos,
                          PesadaLeida, PesadaRegistrada, PresenciaLeida,
+                         ReporteDeDiscrepancias,
                          RespuestaSalud, SacosLeidos, SolicitarToken,
                          ToleranciaAplicada, ToleranciaLeida, TokenEmitido, TokenLeido,
                          UsuarioLeido, VeredictoLeido)
@@ -578,6 +584,113 @@ def create_app(
                 por_defecto=list(filtros.aplicados_por_defecto)),
             resumen=servicio_bandeja.resumen(pagina_leida),
         )
+
+    # ----------------------------------- reportes (HU-15 del Excel, HU-14 del doc.)
+    # Numeracion del 03/10/2026: esta es la HU-15 de la hoja Backlog, "Reportes
+    # PDF y Excel". La HU-15 que se cita en el resto de este archivo (usuarios y
+    # tokens) es la antigua, hoy HU-14.
+    #
+    # Las tres rutas piden solo autenticacion: el gerente de operaciones entra
+    # con el rol Consulta, y el documento funcional (apartado 4) le da justo
+    # esto, "consultar, exportar, generar reportes".
+    def _periodo_del_reporte(desde, hasta, turno) -> servicio_reportes.Periodo:
+        try:
+            return servicio_reportes.resolver_periodo(desde=desde, hasta=hasta,
+                                                      turno=turno)
+        except servicio_reportes.PeriodoInvalido as exc:
+            raise HTTPException(422, detail=str(exc)) from exc
+
+    parametros_del_reporte = {
+        "desde": Query(default=None, description="Fecha inicial, inclusive. "
+                       "Sin fechas: la ultima semana completa, de lunes a domingo."),
+        "hasta": Query(default=None, description="Fecha final, inclusive."),
+        "turno": Query(default=None, max_length=10,
+                       description="manana, tarde o noche. Sin turno: todos."),
+    }
+
+    @app.get("/reportes/discrepancias", response_model=ReporteDeDiscrepancias,
+             dependencies=autenticado, tags=["reportes"],
+             summary="Vista previa del reporte de discrepancias (HU-15 del Excel)")
+    def reporte_de_discrepancias(
+        desde: dt.date = parametros_del_reporte["desde"],
+        hasta: dt.date = parametros_del_reporte["hasta"],
+        turno: str = parametros_del_reporte["turno"],
+        sesion: Session = Depends(obtener_sesion),
+    ) -> ReporteDeDiscrepancias:
+        """Las cifras, la tabla resumen y los eventos por dia. Criterios 2 y 3.
+
+        Es lo mismo que llevan el PDF y el Excel, calculado con las mismas tres
+        consultas: la pantalla muestra exactamente lo que se va a descargar.
+        """
+        periodo = _periodo_del_reporte(desde, hasta, turno)
+        reporte = servicio_reportes.generar(sesion, periodo)
+        total = reporte.total_por_estado()
+        return ReporteDeDiscrepancias(
+            desde=periodo.desde, hasta=periodo.hasta, dias=periodo.dias,
+            turno=periodo.turno, periodo_por_defecto=periodo.por_defecto,
+            anterior_desde=periodo.anterior.desde,
+            anterior_hasta=periodo.anterior.hasta,
+            generado_en=reporte.generado_en, segundos=round(reporte.segundos, 4),
+            cifras=CifrasDelReporte(
+                eventos=reporte.total,
+                eventos_periodo_anterior=reporte.eventos_periodo_anterior,
+                variacion=reporte.variacion, confirmados=reporte.confirmados,
+                falsos_positivos=reporte.falsos_positivos,
+                clasificados=reporte.clasificados,
+                tasa_falsos_positivos=reporte.tasa_falsos_positivos,
+                perdida_confirmada_kg=reporte.perdida_confirmada_kg,
+                pendientes=reporte.pendientes, en_revision=reporte.en_revision,
+                sin_severidad=reporte.sin_severidad),
+            por_severidad=[FilaPorSeveridad(**f) for f in reporte.por_severidad()]
+            + [FilaPorSeveridad(severidad="total", **total)],
+            por_turno=[FilaPorTurno(**f) for f in reporte.por_turno()],
+            por_dia=[FilaPorDia(**f) for f in reporte.por_dia()],
+        )
+
+    def _archivo_del_reporte(desde, hasta, turno, sesion, usuario,
+                             formato: str) -> Response:
+        periodo = _periodo_del_reporte(desde, hasta, turno)
+        reporte = servicio_reportes.generar(sesion, periodo)
+        if formato == "pdf":
+            contenido = reportes_archivos.a_pdf(reporte, usuario.nombre)
+            tipo = "application/pdf"
+        else:
+            contenido = reportes_archivos.a_excel(reporte, usuario.nombre)
+            tipo = ("application/vnd.openxmlformats-officedocument."
+                    "spreadsheetml.sheet")
+        nombre = servicio_reportes.nombre_de_archivo(periodo, formato)
+        log.info("reporte_descargado", formato=formato, usuario_id=usuario.id,
+                 desde=periodo.desde.isoformat(), hasta=periodo.hasta.isoformat(),
+                 turno=periodo.turno, eventos=reporte.total, bytes=len(contenido))
+        return Response(content=contenido, media_type=tipo, headers={
+            "Content-Disposition": f'attachment; filename="{nombre}"'})
+
+    @app.get("/reportes/discrepancias.pdf", tags=["reportes"],
+             response_class=Response,
+             responses={200: {"content": {"application/pdf": {}}}},
+             summary="Reporte de discrepancias en PDF (HU-15 del Excel, criterio 1)")
+    def reporte_en_pdf(
+        desde: dt.date = parametros_del_reporte["desde"],
+        hasta: dt.date = parametros_del_reporte["hasta"],
+        turno: str = parametros_del_reporte["turno"],
+        usuario: Usuario = Depends(requiere_usuario),
+        sesion: Session = Depends(obtener_sesion),
+    ) -> Response:
+        return _archivo_del_reporte(desde, hasta, turno, sesion, usuario, "pdf")
+
+    @app.get("/reportes/discrepancias.xlsx", tags=["reportes"],
+             response_class=Response,
+             responses={200: {"content": {
+                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {}}}},
+             summary="Reporte de discrepancias en Excel (HU-15 del Excel, criterio 1)")
+    def reporte_en_excel(
+        desde: dt.date = parametros_del_reporte["desde"],
+        hasta: dt.date = parametros_del_reporte["hasta"],
+        turno: str = parametros_del_reporte["turno"],
+        usuario: Usuario = Depends(requiere_usuario),
+        sesion: Session = Depends(obtener_sesion),
+    ) -> Response:
+        return _archivo_del_reporte(desde, hasta, turno, sesion, usuario, "xlsx")
 
     @app.get("/eventos/{evento_id}", response_model=EventoLeido,
              dependencies=autenticado, tags=["eventos"],

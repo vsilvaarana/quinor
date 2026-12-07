@@ -1,6 +1,7 @@
 # =============================================================================
 # QUINOR S.A.C. - Alternativa 1 - Dependencias de ejecucion del Sprint 1
 # Alcance: HU-01 (bascula), HU-02 (ERP), HU-04 (configuracion), HU-15 (usuarios)
+# Desde el 04/12/2026 tambien la HU-15 de la hoja Backlog (reportes, al final).
 # HU-17 (cola de tareas) queda fuera: depende de HU-03, del Sprint 2.
 # Versiones fijadas a un conjunto verificado. Al actualizarlas, hacerlo de una
 # en una y volver a levantar el stack.
@@ -52,3 +53,9 @@ structlog==24.4.0
 # Solo para firmar: el clip y los fotogramas los sube el grabador. Firmar es una
 # cuenta local con HMAC, asi que esta dependencia no abre ninguna conexion.
 minio==7.2.20
+
+# --- HU-15 reporte de discrepancias (PDF y Excel) ------------------------------
+# reportlab y no un HTML impreso con un navegador: no necesita Chrome ni fuentes
+# del sistema dentro del contenedor, y el PDF sale igual en Windows y en Linux.
+reportlab==4.2.5
+openpyxl==3.1.5                    # Excel con grafico nativo, editable.

@@ -1,5 +1,5 @@
 Reporte de cobertura - API de Despacho QUINOR (Alternativa 1)
-Generado: 2026-10-08
+Generado: 2026-12-04
 Comando:  pytest --cov=app --cov-report=term-missing --cov-fail-under=90
 Alcance:  HU-01 bascula, HU-02 ordenes del ERP, HU-04 tolerancias por producto,
           HU-15 usuarios, roles y tokens, HU-03 evento de discrepancia,
@@ -10,45 +10,61 @@ Alcance:  HU-01 bascula, HU-02 ordenes del ERP, HU-04 tolerancias por producto,
           HU-10 avisos enviados de un evento en GET /eventos/{id}/avisos
           HU-11 bandeja de eventos con filtros combinados y paginacion
           HU-12 detalle del evento con clip firmado y fotogramas clave
-Entorno:  MySQL 8.0 real, servidor Modbus en proceso, stub del ERP con respx y
-          firma de enlaces de MinIO sin red (la region va fijada a proposito)
+          HU-13 clasificacion del evento
+          POST /pesadas/lectura-previa (critica de UX del 15/11/2026)
+          HU-14 de este repositorio = HU-15 del Excel: reporte de
+          discrepancias en PDF y Excel (04/12/2026)
+Entorno:  MariaDB 10.11.14 real, Python 3.13, servidor Modbus en proceso, stub
+          del ERP con respx y firma de enlaces de MinIO sin red
 
----------- coverage: platform linux, python 3.11.15-final-0 ----------
-Name                   Stmts   Miss  Cover   Missing
-----------------------------------------------------
-app/__init__.py            0      0   100%
-app/almacen.py            76      0   100%
-app/auditoria.py           9      0   100%
-app/bandeja.py           120      0   100%
-app/bascula.py            57      0   100%
-app/cargas.py             37      0   100%
-app/config.py             45      0   100%
-app/configuracion.py      69      0   100%
-app/db.py                  7      0   100%
-app/detalle.py           186      0   100%
-app/erp.py                37      0   100%
-app/eventos.py            68      0   100%
-app/main.py              299      0   100%
-app/models.py            153      0   100%
-app/ordenes.py            63      0   100%
-app/pesadas.py            65      0   100%
-app/salud.py              78      0   100%
-app/schemas.py           293      0   100%
-app/seguridad.py          22      0   100%
-app/usuarios.py          139      0   100%
-----------------------------------------------------
-TOTAL                   1823      0   100%
+Name                       Stmts   Miss  Cover   Missing
+--------------------------------------------------------
+app/__init__.py                0      0   100%
+app/almacen.py                76      0   100%
+app/auditoria.py               9      0   100%
+app/bandeja.py               120      0   100%
+app/bascula.py                57      0   100%
+app/cargas.py                 37      0   100%
+app/config.py                 45      0   100%
+app/configuracion.py          69      0   100%
+app/db.py                      9      0   100%
+app/detalle.py               220      0   100%
+app/erp.py                    37      0   100%
+app/eventos.py                68      0   100%
+app/main.py                  353      0   100%
+app/models.py                164      0   100%
+app/ordenes.py                63      0   100%
+app/pesadas.py                99      0   100%
+app/reportes.py              189      0   100%
+app/reportes_archivos.py     278      0   100%
+app/salud.py                  78      0   100%
+app/schemas.py               383      0   100%
+app/seguridad.py              22      0   100%
+app/usuarios.py              139      0   100%
+app/veredictos.py             99      0   100%
+--------------------------------------------------------
+TOTAL                       2614      0   100%
 Required test coverage of 90% reached. Total coverage: 100.00%
-520 passed in 260.85s (0:04:20)
+671 passed in 211.33s (0:03:31)
 
-Las 520 pruebas corren contra MySQL 8.0 real. Las de HU-12 firman enlaces de
-MinIO sin tocar la red: el endpoint configurado no resuelve a proposito, de modo
-que si alguien quita la region del cliente y la firma vuelve a preguntarle al
-servidor donde vive el bucket, la suite se cae.
+671 = 620 anteriores + 51 de tests/test_reportes.py (HU-15 del Excel). Las 620
+siguen pasando sin cambios.
 
-Dos pruebas cuidan las invariantes que envejecen mal:
+Tres pruebas cuidan las invariantes que envejecen mal:
   test_la_bandeja_no_crece_en_consultas   HU-11, dos consultas por pagina
   test_el_detalle_no_crece_en_consultas   HU-12, tres consultas por evento
+  test_el_reporte_cuesta_tres_consultas_sea_cual_sea_el_volumen
+                                          reporte, tres consultas con 3 o 60 eventos
+
+Los archivos del reporte se comprueban abriendolos con un lector de verdad:
+pypdf extrae el texto del PDF (cifras, periodo, tablas, "Pagina 1 de 1") y
+openpyxl abre el Excel (tres hojas, valores numericos, celdas vacias donde el
+dato es NULL, grafico nativo).
+
+Los tres criterios del reporte se verificaron ademas de punta a punta: API con
+uvicorn contra una MariaDB sembrada con una semana de 38 eventos, dashboard
+real y Chromium con Playwright pulsando Descargar PDF y Descargar Excel
+(docs/hu15/capturar_hu15.py; capturas en docs/hu15_*.png).
 
 Los tres criterios de HU-12 se verificaron ademas en un navegador de verdad
 (Chromium con Playwright) contra el dashboard: el elemento <video> carga el
