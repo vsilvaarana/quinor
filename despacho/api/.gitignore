@@ -14,3 +14,7 @@ videos/**/*.avi
 videos/**/*.mov
 videos/**/*.m4v
 videos/**/*.ts
+
+# Copias de respaldo del .env (contienen claves)
+.env.*
+!.env.example

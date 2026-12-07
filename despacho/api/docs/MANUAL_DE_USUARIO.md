@@ -11,7 +11,7 @@ pesos que aparecen son inventados.
 
 | Rol | Puede |
 |---|---|
-| Consulta | Ver eventos, pesadas, órdenes, cámaras, estado y tolerancias. No registra ni clasifica |
+| Consulta | Ver eventos, pesadas, órdenes, cámaras, estado y tolerancias, y generar reportes. No registra ni clasifica |
 | Supervisor | Lo anterior, y además registrar pesadas y clasificar eventos |
 | Administrador | Lo anterior, y además cambiar tolerancias, administrar usuarios y revocar tokens |
 
@@ -197,7 +197,39 @@ Todas estas acciones piden confirmación antes de aplicarse:
 El valor de un token nuevo se muestra una sola vez, al emitirlo. Cópielo en ese
 momento.
 
-## 9. Mensajes frecuentes
+## 9. Reportes de discrepancias
+
+En *Análisis > Reportes*. Pensado para el gerente de operaciones, pero lo ven
+todos los roles, incluido Consulta.
+
+![Reporte de discrepancias](hu15_01_reporte_semana.png)
+
+1. **Elija el periodo.** Por defecto, *Última semana*: la última semana
+   completa, de lunes a domingo. Los atajos fijan las fechas; para escribir
+   otras, pulse *Personalizado*. El rango va de 1 a 366 días.
+2. **Elija el turno** si quiere ver solo mañana (06:00 a 14:00), tarde (14:00 a
+   22:00) o noche (22:00 a 06:00).
+3. **Revise la vista previa**: es exactamente lo que llevan los archivos.
+4. **Descargue** con *Descargar PDF* (una página, para reenviar) o *Descargar
+   Excel* (con las hojas Resumen, Por día y Detalle, para trabajar los datos).
+
+Cómo leer las cifras:
+
+- **Falsos positivos** se calcula sobre los eventos ya clasificados
+  (confirmados más falsos positivos). Si nadie clasificó nada, dice *Sin datos*.
+  La meta del piloto es menos de 20 %.
+- **Pérdida confirmada** suma solo los faltantes de peso de los eventos
+  confirmados.
+- **Pendiente** agrupa los casos que ningún supervisor ha tomado: pendiente,
+  pendiente de análisis y sin clip.
+- Un evento cuenta en el día y el turno en que se creó, igual que en la bandeja.
+
+Si la fecha *Desde* es posterior a *Hasta*, la pantalla lo dice y las descargas
+se desactivan hasta corregirlo.
+
+![Rango no válido](hu15_03_rango_invalido.png)
+
+## 10. Mensajes frecuentes
 
 | Mensaje | Qué hacer |
 |---|---|

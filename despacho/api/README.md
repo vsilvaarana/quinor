@@ -42,6 +42,7 @@ Adelantado del Sprint 2:
 | HU-11 | Bandeja de eventos con filtros combinados | **DONE** | esta API y el dashboard |
 | HU-12 | Detalle del evento, con clip y fotogramas (Sprint 4) | **DONE** | esta API y el dashboard |
 | HU-13 | Clasificacion del evento por el supervisor (Sprint 4) | **DONE** | esta API y el dashboard |
+| HU-15 del Excel (HU-14 aqui) | Reporte de discrepancias en PDF y Excel (fuera del MVP, 04/12/2026) | **DONE** | esta API y el dashboard |
 
 HU-03 estaba bloqueada por HU-01, HU-02 y HU-04, las tres del Sprint 1. Al
 cerrarse el sprint quedo desbloqueada y se entrego. Con ella el circulo se
@@ -848,6 +849,102 @@ permanente. Con `ADMIN_PASSWORD` vacia no se crea nada y queda advertido en el l
 | 409 | El correo ya esta registrado |
 | 422 | Rol desconocido, clave de menos de 8 caracteres o de mas de 72 bytes |
 
+## HU-15 (hoja Backlog): reporte de discrepancias en PDF y Excel (DONE)
+
+> Como gerente de operaciones, quiero generar un reporte semanal de
+> discrepancias con totales por severidad, turno y estado, para medir la
+> tendencia de perdidas y falsos positivos.
+
+**Cuidado con el numero.** Es la HU-15 del Excel de seguimiento (renumeracion
+del 03/10/2026) y la HU-14 del documento funcional, que es la numeracion de este
+repositorio. La seccion "HU-15: usuarios, roles y tokens" usa la del documento.
+
+Entregada el 04/12/2026, siguiendo el prototipo de Figma "QUINOR - HU-15
+Reportes PDF y Excel". Codigo en `app/reportes.py` (el calculo) y
+`app/reportes_archivos.py` (el PDF y el Excel), la pantalla en
+`panel_de_reportes` de `dashboard/app.py`, menu **Analisis > Reportes**.
+
+```bash
+# Vista previa (lo mismo que llevan los archivos). Sin fechas: la ultima semana
+# completa, de lunes a domingo.
+curl -H "X-API-Key: $TOKEN" "localhost:8000/reportes/discrepancias?desde=2026-11-23&hasta=2026-11-29"
+# Archivos
+curl -OJ -H "X-API-Key: $TOKEN" "localhost:8000/reportes/discrepancias.pdf?desde=2026-11-23&hasta=2026-11-29"
+curl -OJ -H "X-API-Key: $TOKEN" "localhost:8000/reportes/discrepancias.xlsx?desde=2026-11-23&hasta=2026-11-29&turno=noche"
+```
+
+| Criterio | Como se cumple | Donde se prueba |
+|---|---|---|
+| 1. El reporte se genera en PDF y Excel desde el dashboard | `GET /reportes/discrepancias.pdf` y `.xlsx`; botones Descargar PDF y Descargar Excel en la pantalla Reportes | `test_api_descarga_el_pdf`, `test_api_descarga_el_excel`, y la descarga real con Chromium (`docs/hu15/capturar_hu15.py`) |
+| 2. Incluye tabla resumen y grafico de eventos por dia | Cuatro cifras, tabla por severidad y estado, tabla por turno y barras apiladas por dia y severidad, en la pantalla, el PDF y el Excel (grafico nativo) | `test_el_pdf_lleva_cifras_grafico_y_las_dos_tablas`, `test_el_excel_tiene_resumen_por_dia_y_detalle`, `test_cada_dia_del_periodo_tiene_su_fila_aunque_no_haya_eventos` |
+| 3. Se puede elegir cualquier rango de fechas | `desde` y `hasta` libres de 1 a 366 dias, y turno opcional; atajos Ultima semana, Ultimas 4 semanas, Este mes, Mes anterior y Personalizado | `test_cualquier_rango_es_valido_hasta_el_maximo`, `test_un_periodo_invalido_dice_que_corregir`, `test_api_rechaza_un_rango_invertido_con_un_mensaje_util` |
+
+### Decisiones que conviene conocer
+
+**Tres consultas, sea el periodo de un dia o de un ano** (convencion 9). Los
+eventos con su orden, el ultimo veredicto de cada uno y la cuenta del periodo
+anterior. Agrupar por severidad, turno, estado y dia se hace en Python sobre
+filas que ya llegaron. `test_el_reporte_cuesta_tres_consultas_sea_cual_sea_el_volumen`
+lo vigila contando sentencias. Medido contra MariaDB con 70 eventos: 0,012 s.
+
+**Los turnos no estan en el documento funcional.** Se fijaron manana 06:00 a
+14:00, tarde 14:00 a 22:00 y noche 22:00 a 06:00, en la tabla `TURNOS` de
+`app/reportes.py`. Si QUINOR trabaja con otros horarios se cambian ahi y en
+`TURNOS_DEL_REPORTE` del dashboard. Un evento cae en el dia y el turno de su
+`creado_en`, el mismo campo con el que filtra la bandeja: el de las 02:00 del
+martes es del turno noche del martes.
+
+**La tasa de falsos positivos es sobre los clasificados**, no sobre todos los
+eventos: falsos positivos / (confirmados + falsos positivos). Un pendiente
+todavia no es ni acierto ni error. Sin clasificados la tasa es `null` y la
+pantalla dice "Sin datos", no 0 % (convencion 7). Es la cifra que el apartado
+10.1 exige bajo el 20 %.
+
+**La perdida es solo de lo confirmado** y solo los faltantes: un sobrepeso de
+una carga no compensa el faltante de otra.
+
+**"Pendiente" agrupa pendiente, pendiente de analisis y sin clip**: los casos
+que ningun supervisor ha tomado. En revision va aparte. El Excel, hoja Detalle,
+trae el estado exacto de cada evento.
+
+**Sin severidad es una fila, no un reparto.** Un evento que el VLM aun no
+analizo no se suma a Baja.
+
+**Periodo por defecto: la ultima semana completa**, de lunes a domingo, porque
+la historia pide un reporte semanal y una semana a medias compararia cinco dias
+con siete. Una sola fecha se rechaza (422) en lugar de completar la otra.
+
+**Lo ven todos los roles.** El gerente entra con el rol Consulta: el apartado 4
+del documento funcional le da "consultar, exportar, generar reportes".
+
+**Los archivos no llevan imagenes, enlaces al clip ni nada de personas
+detectadas** (RN-08). El reporte sale de la red interna por correo; el clip es
+evidencia con su propio control de acceso.
+
+**PDF con reportlab, Excel con openpyxl.** reportlab no necesita navegador ni
+fuentes del sistema en el contenedor. El grafico del Excel es nativo, no una
+imagen: si el gerente corrige la hoja Por dia, el grafico la sigue. Las cifras
+del Excel van como numeros con formato de celda (`#,##0.00 "kg"`), no como texto.
+
+**Cada descarga deja una linea en el log** (`reporte_descargado`, con usuario,
+periodo, turno y eventos). No va a `auditoria`: descargar no cambia nada.
+
+### Codigos de respuesta de /reportes
+
+| Codigo | Situacion |
+|---|---|
+| 200 | Vista previa en JSON, o el archivo con `Content-Disposition: attachment` y nombre `reporte_discrepancias_<desde>_<hasta>[_<turno>].<ext>` |
+| 401 | Sin token, o revocado o vencido |
+| 422 | Desde posterior a Hasta, una sola fecha, mas de 366 dias o turno desconocido. El mensaje dice que corregir |
+
+### Lo que queda fuera
+
+- Envio automatico del reporte por correo cada lunes. La historia pide
+  generarlo desde el dashboard; programarlo seria otra historia.
+- Las capturas `docs/hu15_*.png` son evidencia contra la API y una MariaDB
+  reales con una semana sembrada (`docs/hu15/sembrar_semana_demo.py`), no contra
+  la planta.
+
 ## Dashboard: cambios de UX del 15/11/2026
 
 Tras una critica de diseno se corrigieron cinco fallos que afectaban la decision
@@ -950,8 +1047,8 @@ Configurar `utf8mb4` y `DATETIME(6)` en las migraciones, segun la seccion 6.5.
 docker compose exec api pytest --cov=app --cov-report=term-missing
 ```
 
-620 pruebas y 100 % de cobertura en los veintiun modulos (cifra del 15/11/2026,
-medida fuera del entorno oficial: ver `docs/ux/CAMBIOS_UX_20261115.md`). El umbral esta fijado en
+671 pruebas y 100 % de cobertura en los veintitres modulos (cifra del 04/12/2026,
+con MariaDB 10.11 y Python 3.13; las 51 nuevas son del reporte). El umbral esta fijado en
 `pytest.ini` con `--cov-fail-under=90`: la suite falla si baja de ahi. El reporte
 vigente esta en `reporte_coverage.txt`.
 
@@ -968,6 +1065,7 @@ vigente esta en `reporte_coverage.txt`.
 | `test_seguridad.py` | Hash bcrypt de contrasenas y generacion de tokens opacos |
 | `test_usuarios.py` | Altas, roles, desactivacion, login, emision y revocacion de tokens |
 | `test_config.py` | `cargar_ajustes` y `create_app` con entorno y con parametros |
+| `test_reportes.py` | HU-15 (Backlog): periodo, turnos, agregados, tres consultas, PDF y Excel leidos de vuelta |
 
 Las pruebas corren contra MySQL de verdad, no contra SQLite: el valor del esquema
 esta en sus triggers, sus restricciones CHECK y el tipo DECIMAL, y ninguno de los
@@ -1016,6 +1114,8 @@ quinor/
       detalle.py      detalle del evento con clip y fotogramas (HU-12)
       almacen.py      enlaces firmados a MinIO, solo firma (HU-12)
       veredictos.py   clasificacion del evento y sus transiciones (HU-13)
+      reportes.py     reporte de discrepancias: periodo, turnos y agregados (HU-15 del Excel)
+      reportes_archivos.py  el reporte en PDF (reportlab) y en Excel (openpyxl)
       cargas.py       marca de inicio de carga (HU-06)
       seguridad.py    hash de contrasenas y tokens opacos (HU-15)
       usuarios.py     caso de uso de usuarios, roles y tokens (HU-15)

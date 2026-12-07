@@ -652,3 +652,73 @@ class ComponenteSalud(BaseModel):
 class RespuestaSalud(BaseModel):
     estado: str
     componentes: list[ComponenteSalud]
+
+
+# -------------------------------- reportes (HU-15 del Excel, HU-14 del doc.)
+class CifrasDelReporte(BaseModel):
+    """Las cuatro tarjetas de la pantalla y del PDF.
+
+    `tasa_falsos_positivos` en None significa que no hubo eventos clasificados:
+    no es un 0 %, es que no se puede saber (convencion 7).
+    """
+
+    eventos: int
+    eventos_periodo_anterior: int
+    variacion: int
+    confirmados: int
+    falsos_positivos: int
+    clasificados: int
+    tasa_falsos_positivos: float | None
+    perdida_confirmada_kg: Decimal
+    pendientes: int
+    en_revision: int
+    sin_severidad: int
+
+
+class FilaPorSeveridad(BaseModel):
+    severidad: Literal["alta", "media", "baja", "sin_severidad", "total"]
+    confirmado: int
+    falso_positivo: int
+    en_revision: int
+    pendiente: int
+    total: int
+
+
+class FilaPorTurno(BaseModel):
+    turno: str
+    nombre: str
+    horario: str
+    eventos: int
+    confirmados: int
+    falsos_positivos: int
+    perdida_confirmada_kg: Decimal
+
+
+class FilaPorDia(BaseModel):
+    fecha: dt.date
+    alta: int
+    media: int
+    baja: int
+    sin_severidad: int
+    total: int
+    confirmados: int
+    perdida_confirmada_kg: Decimal
+
+
+class ReporteDeDiscrepancias(BaseModel):
+    """La vista previa del reporte (HU-15 del Excel): lo mismo que llevan el PDF y el Excel."""
+
+    desde: dt.date
+    hasta: dt.date
+    dias: int
+    turno: str | None = None
+    # Si las fechas las puso el sistema (la ultima semana completa).
+    periodo_por_defecto: bool
+    anterior_desde: dt.date
+    anterior_hasta: dt.date
+    generado_en: dt.datetime
+    segundos: float
+    cifras: CifrasDelReporte
+    por_severidad: list[FilaPorSeveridad]
+    por_turno: list[FilaPorTurno]
+    por_dia: list[FilaPorDia]
