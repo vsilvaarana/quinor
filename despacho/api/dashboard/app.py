@@ -230,11 +230,78 @@ def _pill_de_severidad(severidad: str | None, corta: bool = False) -> str:
 
 
 # --------------------------------------------------------------- transporte
+# Velocidad (09/12/2026). Streamlit vuelve a correr todo el script en cada clic,
+# y cada lectura de la API llega hasta la base en la nube (~0,4 s por consulta,
+# medido desde la PC de desarrollo). Dos cambios, sin tocar lo que se ve:
+#   1. Un solo cliente HTTP para toda la app: reutiliza la conexion con la API
+#      en lugar de abrir una nueva en cada peticion.
+#   2. Las lecturas (GET) se guardan unos segundos por sesion. Cambiar un
+#      filtro, abrir un desplegable o volver a la bandeja ya no repite las
+#      mismas consultas. Cualquier escritura (POST, PATCH, DELETE) borra lo
+#      guardado, asi que lo que uno acaba de hacer se ve en la pasada siguiente.
+# Lo que no se guarda: /salud (la pantalla Estado del sistema pregunta en
+# directo) y la consulta al ERP con "refrescar" (pide explicitamente lo ultimo).
+SEGUNDOS_DE_CACHE = int(os.getenv("DASHBOARD_CACHE_SEGUNDOS", "15"))
+RUTAS_SIN_CACHE = ("/salud",)
+
+
+@st.cache_resource(show_spinner=False)
+def _cliente() -> httpx.Client:
+    """El cliente HTTP compartido. httpx.Client admite peticiones en paralelo
+    desde varios hilos, que es como Streamlit atiende a varias sesiones."""
+    return httpx.Client(base_url=API_URL, timeout=TIEMPO_LIMITE,
+                        limits=httpx.Limits(max_connections=20,
+                                            max_keepalive_connections=10))
+
+
+class _RespuestaNoGuardable(Exception):
+    """Una lectura que no fue 200: se devuelve, pero no se guarda en cache.
+    Streamlit no guarda los resultados de una funcion que lanza una excepcion."""
+
+    def __init__(self, codigo: int, contenido: bytes, cabeceras: dict):
+        super().__init__(codigo)
+        self.codigo, self.contenido, self.cabeceras = codigo, contenido, cabeceras
+
+
+@st.cache_data(ttl=SEGUNDOS_DE_CACHE, show_spinner=False, max_entries=1000)
+def _lectura_guardada(token: str, ruta: str,
+                      parametros: tuple) -> tuple[int, bytes, dict]:
+    """GET guardado por token, ruta y parametros. El token va en la clave para
+    que una sesion nunca vea los datos (o los permisos) de otra."""
+    respuesta = _cliente().get(ruta, params=dict(parametros) or None,
+                               headers={"X-API-Key": token})
+    cabeceras = {"content-type": respuesta.headers.get("content-type", "")}
+    if respuesta.status_code != 200:
+        raise _RespuestaNoGuardable(respuesta.status_code, respuesta.content, cabeceras)
+    return respuesta.status_code, respuesta.content, cabeceras
+
+
+def olvidar_lecturas() -> None:
+    """Borra las lecturas guardadas. Tras una escritura y con "Actualizar datos"."""
+    _lectura_guardada.clear()
+
+
 def pedir(metodo: str, ruta: str, **extra) -> httpx.Response:
     """Llama a la API con el token de la sesion en la cabecera X-API-Key."""
-    cabeceras = {"X-API-Key": st.session_state.get("token", "")}
-    return httpx.request(metodo, f"{API_URL}{ruta}", timeout=TIEMPO_LIMITE,
-                         headers=cabeceras, **extra)
+    token = st.session_state.get("token", "")
+    parametros = extra.get("params") or {}
+    guardable = (metodo.upper() == "GET" and set(extra) <= {"params"}
+                 and not ruta.startswith(RUTAS_SIN_CACHE)
+                 and not parametros.get("refrescar"))
+    if guardable:
+        clave = tuple(sorted((str(k), v) for k, v in parametros.items()))
+        try:
+            codigo, contenido, cabeceras = _lectura_guardada(token, ruta, clave)
+        except _RespuestaNoGuardable as sin_guardar:
+            codigo, contenido, cabeceras = (sin_guardar.codigo, sin_guardar.contenido,
+                                            sin_guardar.cabeceras)
+        return httpx.Response(codigo, content=contenido, headers=cabeceras)
+
+    respuesta = _cliente().request(metodo, ruta, headers={"X-API-Key": token}, **extra)
+    if metodo.upper() != "GET":
+        # Algo cambio en el sistema: lo guardado ya puede no ser cierto.
+        olvidar_lecturas()
+    return respuesta
 
 
 def detalle_del_error(respuesta: httpx.Response) -> str:
@@ -2390,9 +2457,9 @@ def _archivo_del_reporte(token: str, formato: str, desde: dt.date, hasta: dt.dat
     parametros = {"desde": desde.isoformat(), "hasta": hasta.isoformat()}
     if turno:
         parametros["turno"] = turno
-    respuesta = httpx.get(f"{API_URL}/reportes/discrepancias.{formato}",
-                          params=parametros, timeout=TIEMPO_LIMITE * 2,
-                          headers={"X-API-Key": token})
+    respuesta = _cliente().get(f"/reportes/discrepancias.{formato}",
+                               params=parametros, timeout=TIEMPO_LIMITE * 2,
+                               headers={"X-API-Key": token})
     return respuesta.content if respuesta.status_code == 200 else None
 
 
@@ -2660,8 +2727,7 @@ def _salud_reciente(token: str) -> tuple[int, dict | None]:
     El token es parte de la clave para que una sesion no vea la respuesta (o el
     401) de otra. Si la peticion falla, la excepcion sale y no se guarda nada.
     """
-    respuesta = httpx.request("GET", f"{API_URL}/salud", timeout=TIEMPO_LIMITE,
-                              headers={"X-API-Key": token})
+    respuesta = _cliente().get("/salud", headers={"X-API-Key": token})
     return respuesta.status_code, (respuesta.json() if respuesta.status_code == 200
                                    else None)
 
@@ -2823,7 +2889,10 @@ pantalla_actual = st.navigation(MENU)
 with st.sidebar:
     st.write(f"**{usuario_actual['nombre']}**")
     st.caption(f"{usuario_actual['correo']} · {usuario_actual['rol'].capitalize()}")
-    if st.button("Actualizar datos", use_container_width=True):
+    if st.button("Actualizar datos", use_container_width=True,
+                 help="Vuelve a pedir todo al sistema, sin usar lo guardado."):
+        olvidar_lecturas()
+        _salud_reciente.clear()
         st.rerun()
     if st.button("Cerrar sesión", use_container_width=True):
         cerrar_sesion()
